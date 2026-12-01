@@ -16,6 +16,9 @@ module SolidusPaypalCommercePlatform
     end
 
     def purchase(money, source, options)
+      refusal = refuse_insufficient_approval(money, source, options)
+      return refusal if refusal
+
       request = OrdersCaptureRequest.new(source.paypal_order_id)
       request.request_body(amount: { currency_code: options[:currency], value: Money.new(money).dollars })
 
@@ -27,7 +30,10 @@ module SolidusPaypalCommercePlatform
       response
     end
 
-    def authorize(_money, source, _options)
+    def authorize(money, source, options)
+      refusal = refuse_insufficient_approval(money, source, options)
+      return refusal if refusal
+
       request = OrdersAuthorizeRequest.new(source.paypal_order_id)
 
       response = @client.execute_with_response(request)
@@ -83,6 +89,34 @@ module SolidusPaypalCommercePlatform
     end
 
     private
+
+    # PayPal authorizes and captures the amount the customer approved, whatever
+    # amount it is sent, so it must be checked against the payment's amount.
+    def refuse_insufficient_approval(money, source, options)
+      request = OrdersGetRequest.new(source.paypal_order_id)
+      response = @client.execute(request)
+      unless response.status_code.between?(200, 299)
+        return ActiveMerchant::Billing::Response.new(
+          false,
+          I18n.t(
+            "#{@client.i18n_scope_for(request)}.failure",
+            default: "Your payment was declined - please try again using a different payment method."
+          )
+        )
+      end
+
+      approved = response.result.purchase_units[0].amount
+      approved_cents = Money.from_amount(BigDecimal(approved.value), approved.currency_code).cents
+      return unless approved.currency_code != options[:currency] || approved_cents < money
+
+      ActiveMerchant::Billing::Response.new(
+        false,
+        I18n.t(
+          'solidus_paypal_commerce_platform.responses.insufficient_approval',
+          default: "The amount approved with PayPal doesn't cover this payment - please pay with PayPal again."
+        )
+      )
+    end
 
     def capture_with_response(request, success_message: nil, failure_message: nil)
       response = @client.execute(request)

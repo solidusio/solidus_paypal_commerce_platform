@@ -28,8 +28,11 @@ en:
         invalid_paypal_order_id: "Invalid order confirmation data passed in"
         order_complete: "Order is already in complete state"
     responses:
+      insufficient_approval: "The amount approved with PayPal doesn't cover this payment - please pay with PayPal again."
       pay_pal_checkout_sdk/orders/orders_capture_request:
         success: "Payment captured"
+        failure: "Your payment was declined - please try again using a different payment method."
+      pay_pal_checkout_sdk/orders/orders_get_request:
         failure: "Your payment was declined - please try again using a different payment method."
       pay_pal_checkout_sdk/orders/orders_authorize_request:
         success: "Payment authorized"

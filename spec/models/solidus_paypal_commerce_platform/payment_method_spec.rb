@@ -36,27 +36,86 @@ RSpec.describe SolidusPaypalCommercePlatform::PaymentMethod, type: :model do
     end
   end
 
+  shared_examples "refusing insufficient PayPal approvals" do |request|
+    let(:source) { paypal_payment_method.payment_source_class.create(paypal_order_id: SecureRandom.hex(8)) }
+    let(:request_class) { SolidusPaypalCommercePlatform::Gateway.const_get(request) }
+
+    def refuse_to(action, money: 1000)
+      response = paypal_payment_method.public_send(action, money, source, currency: "USD")
+
+      expect(response).not_to be_success
+      expect(request_class).not_to have_received(:new)
+      response.message
+    end
+
+    before { allow(request_class).to receive(:new).and_call_original }
+
+    it "refuses when PayPal approved less than the amount" do
+      expect(refuse_to(action, money: 1001))
+        .to eq(I18n.t("solidus_paypal_commerce_platform.responses.insufficient_approval"))
+    end
+
+    context "when PayPal approved another currency" do
+      let(:approved_currency) { "MXN" }
+
+      it "refuses" do
+        expect(refuse_to(action))
+          .to eq(I18n.t("solidus_paypal_commerce_platform.responses.insufficient_approval"))
+      end
+    end
+
+    context "when the PayPal order can't be fetched" do
+      let(:response) { SolidusPaypalCommercePlatform::Client::Response.new(status_code: 422, error: Struct(name: "RESOURCE_NOT_FOUND")) }
+
+      it "refuses" do
+        expect(refuse_to(action)).to start_with("Your payment was declined")
+      end
+    end
+  end
+
   describe "#purchase" do
-    let(:result) { Struct(purchase_units: [Struct(payments: payments)]) }
+    let(:result) { Struct(purchase_units: [Struct(payments: payments, amount: approved_amount)]) }
     let(:payments) { Struct(captures: [Struct(id: SecureRandom.hex(4))]) }
+    let(:approved_amount) { Struct(value: "10.00", currency_code: approved_currency) }
+    let(:approved_currency) { "USD" }
 
     it "sends a purchase request to paypal" do
       paypal_order_id = SecureRandom.hex(8)
       source = paypal_payment_method.payment_source_class.create(paypal_order_id: paypal_order_id)
       expect_request(:OrdersCaptureRequest).to receive(:new).with(paypal_order_id).and_call_original
-      paypal_payment_method.purchase(1000, source, {})
+      paypal_payment_method.purchase(1000, source, currency: "USD")
+    end
+
+    it "allows approvals for more than the amount" do
+      source = paypal_payment_method.payment_source_class.create(paypal_order_id: SecureRandom.hex(8))
+      expect(paypal_payment_method.purchase(900, source, currency: "USD")).to be_success
+    end
+
+    it_behaves_like "refusing insufficient PayPal approvals", :OrdersCaptureRequest do
+      let(:action) { :purchase }
     end
   end
 
   describe "#authorize" do
-    let(:result) { Struct(purchase_units: [Struct(payments: payments)]) }
+    let(:result) { Struct(purchase_units: [Struct(payments: payments, amount: approved_amount)]) }
     let(:payments) { Struct(authorizations: [Struct(id: SecureRandom.hex(4))]) }
+    let(:approved_amount) { Struct(value: "10.00", currency_code: approved_currency) }
+    let(:approved_currency) { "USD" }
 
     it "sends an authorize request to paypal" do
       paypal_order_id = SecureRandom.hex(8)
       source = paypal_payment_method.payment_source_class.create(paypal_order_id: paypal_order_id)
       expect_request(:OrdersAuthorizeRequest).to receive(:new).with(paypal_order_id)
-      paypal_payment_method.authorize(1000, source, {})
+      paypal_payment_method.authorize(1000, source, currency: "USD")
+    end
+
+    it "allows approvals for more than the amount" do
+      source = paypal_payment_method.payment_source_class.create(paypal_order_id: SecureRandom.hex(8))
+      expect(paypal_payment_method.authorize(900, source, currency: "USD")).to be_success
+    end
+
+    it_behaves_like "refusing insufficient PayPal approvals", :OrdersAuthorizeRequest do
+      let(:action) { :authorize }
     end
   end
 
