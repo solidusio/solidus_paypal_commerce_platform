@@ -29,6 +29,7 @@ en:
         order_complete: "Order is already in complete state"
     responses:
       insufficient_approval: "The amount approved with PayPal doesn't cover this payment - please pay with PayPal again."
+      unsettled_payment: "PayPal didn't confirm this payment - please try again using a different payment method."
       pay_pal_checkout_sdk/orders/orders_capture_request:
         success: "Payment captured"
         failure: "Your payment was declined - please try again using a different payment method."

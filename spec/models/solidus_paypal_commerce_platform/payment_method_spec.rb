@@ -73,11 +73,52 @@ RSpec.describe SolidusPaypalCommercePlatform::PaymentMethod, type: :model do
     end
   end
 
+  shared_examples "refusing unconfirmed PayPal settlements" do
+    let(:unsettled) { I18n.t("solidus_paypal_commerce_platform.responses.unsettled_payment") }
+
+    context "when PayPal reports the settlement is not complete" do
+      let(:settlement_status) { "PENDING" }
+
+      it "refuses and does not record the settlement" do
+        response = paypal_payment_method.public_send(action, 1000, source, currency: "USD")
+        expect(response).not_to be_success
+        expect(response.message).to eq(unsettled)
+        expect(source).to have_attributes(capture_id: nil, authorization_id: nil)
+      end
+    end
+
+    context "when PayPal settled less than the payment" do
+      let(:settled_value) { "5.00" }
+
+      it "refuses" do
+        response = paypal_payment_method.public_send(action, 1000, source, currency: "USD")
+        expect(response).not_to be_success
+        expect(response.message).to eq(unsettled)
+      end
+    end
+
+    context "when PayPal settled in another currency" do
+      let(:settled_currency) { "MXN" }
+
+      it "refuses" do
+        response = paypal_payment_method.public_send(action, 1000, source, currency: "USD")
+        expect(response).not_to be_success
+        expect(response.message).to eq(unsettled)
+      end
+    end
+  end
+
   describe "#purchase" do
     let(:result) { Struct(purchase_units: [Struct(payments: payments, amount: approved_amount)]) }
-    let(:payments) { Struct(captures: [Struct(id: SecureRandom.hex(4))]) }
+    let(:payments) { Struct(captures: [Struct(id: SecureRandom.hex(4), status: settlement_status, amount: settled_amount)]) }
     let(:approved_amount) { Struct(value: "10.00", currency_code: approved_currency) }
     let(:approved_currency) { "USD" }
+    let(:settlement_status) { "COMPLETED" }
+    let(:settled_amount) { Struct(value: settled_value, currency_code: settled_currency) }
+    let(:settled_value) { "10.00" }
+    let(:settled_currency) { "USD" }
+    let(:source) { paypal_payment_method.payment_source_class.create(paypal_order_id: SecureRandom.hex(8)) }
+    let(:action) { :purchase }
 
     it "sends a purchase request to paypal" do
       paypal_order_id = SecureRandom.hex(8)
@@ -86,21 +127,30 @@ RSpec.describe SolidusPaypalCommercePlatform::PaymentMethod, type: :model do
       paypal_payment_method.purchase(1000, source, currency: "USD")
     end
 
+    it "records the capture when PayPal confirms it" do
+      expect(paypal_payment_method.purchase(1000, source, currency: "USD")).to be_success
+      expect(source.capture_id).to be_present
+    end
+
     it "allows approvals for more than the amount" do
-      source = paypal_payment_method.payment_source_class.create(paypal_order_id: SecureRandom.hex(8))
       expect(paypal_payment_method.purchase(900, source, currency: "USD")).to be_success
     end
 
-    it_behaves_like "refusing insufficient PayPal approvals", :OrdersCaptureRequest do
-      let(:action) { :purchase }
-    end
+    it_behaves_like "refusing insufficient PayPal approvals", :OrdersCaptureRequest
+    it_behaves_like "refusing unconfirmed PayPal settlements"
   end
 
   describe "#authorize" do
     let(:result) { Struct(purchase_units: [Struct(payments: payments, amount: approved_amount)]) }
-    let(:payments) { Struct(authorizations: [Struct(id: SecureRandom.hex(4))]) }
+    let(:payments) { Struct(authorizations: [Struct(id: SecureRandom.hex(4), status: settlement_status, amount: settled_amount)]) }
     let(:approved_amount) { Struct(value: "10.00", currency_code: approved_currency) }
     let(:approved_currency) { "USD" }
+    let(:settlement_status) { "CREATED" }
+    let(:settled_amount) { Struct(value: settled_value, currency_code: settled_currency) }
+    let(:settled_value) { "10.00" }
+    let(:settled_currency) { "USD" }
+    let(:source) { paypal_payment_method.payment_source_class.create(paypal_order_id: SecureRandom.hex(8)) }
+    let(:action) { :authorize }
 
     it "sends an authorize request to paypal" do
       paypal_order_id = SecureRandom.hex(8)
@@ -109,14 +159,17 @@ RSpec.describe SolidusPaypalCommercePlatform::PaymentMethod, type: :model do
       paypal_payment_method.authorize(1000, source, currency: "USD")
     end
 
+    it "records the authorization when PayPal confirms it" do
+      expect(paypal_payment_method.authorize(1000, source, currency: "USD")).to be_success
+      expect(source.authorization_id).to be_present
+    end
+
     it "allows approvals for more than the amount" do
-      source = paypal_payment_method.payment_source_class.create(paypal_order_id: SecureRandom.hex(8))
       expect(paypal_payment_method.authorize(900, source, currency: "USD")).to be_success
     end
 
-    it_behaves_like "refusing insufficient PayPal approvals", :OrdersAuthorizeRequest do
-      let(:action) { :authorize }
-    end
+    it_behaves_like "refusing insufficient PayPal approvals", :OrdersAuthorizeRequest
+    it_behaves_like "refusing unconfirmed PayPal settlements"
   end
 
   describe "#capture" do

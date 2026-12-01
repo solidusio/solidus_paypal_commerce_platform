@@ -23,10 +23,13 @@ module SolidusPaypalCommercePlatform
       request.request_body(amount: { currency_code: options[:currency], value: Money.new(money).dollars })
 
       response = @client.execute_with_response(request)
-      if response.success?
-        capture_id = response.params["result"].purchase_units[0].payments.captures[0].id
-        source.update(capture_id: capture_id)
-      end
+      return response unless response.success?
+
+      capture = response.params["result"].purchase_units[0].payments.captures&.first
+      unsettled = refuse_unless_settled(capture, money, options, allowed_statuses: ["COMPLETED"])
+      return unsettled if unsettled
+
+      source.update(capture_id: capture.id)
       response
     end
 
@@ -37,10 +40,13 @@ module SolidusPaypalCommercePlatform
       request = OrdersAuthorizeRequest.new(source.paypal_order_id)
 
       response = @client.execute_with_response(request)
-      if response.success?
-        authorization_id = response.params["result"].purchase_units[0].payments.authorizations[0].id
-        source.update(authorization_id: authorization_id)
-      end
+      return response unless response.success?
+
+      authorization = response.params["result"].purchase_units[0].payments.authorizations&.first
+      unsettled = refuse_unless_settled(authorization, money, options, allowed_statuses: ["CREATED"])
+      return unsettled if unsettled
+
+      source.update(authorization_id: authorization.id)
       response
     end
 
@@ -114,6 +120,25 @@ module SolidusPaypalCommercePlatform
         I18n.t(
           'solidus_paypal_commerce_platform.responses.insufficient_approval',
           default: "The amount approved with PayPal doesn't cover this payment - please pay with PayPal again."
+        )
+      )
+    end
+
+    # PayPal can return a 2xx for a capture or authorization that is pending,
+    # denied or for less than the payment. Only treat it as paid when PayPal
+    # confirms it settled for at least the payment's amount in its currency.
+    def refuse_unless_settled(settlement, money, options, allowed_statuses:)
+      if settlement && allowed_statuses.include?(settlement.status) &&
+          settlement.amount.currency_code == options[:currency] &&
+          Money.from_amount(BigDecimal(settlement.amount.value), settlement.amount.currency_code).cents >= money
+        return
+      end
+
+      ActiveMerchant::Billing::Response.new(
+        false,
+        I18n.t(
+          'solidus_paypal_commerce_platform.responses.unsettled_payment',
+          default: "PayPal didn't confirm this payment - please try again using a different payment method."
         )
       )
     end
