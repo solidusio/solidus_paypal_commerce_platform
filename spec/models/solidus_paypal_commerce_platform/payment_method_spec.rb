@@ -37,8 +37,12 @@ RSpec.describe SolidusPaypalCommercePlatform::PaymentMethod, type: :model do
   end
 
   describe "#purchase" do
-    let(:result) { Struct(purchase_units: [Struct(payments: payments)]) }
+    let(:merchant_id) { SecureRandom.hex(6) }
+    let(:payee_merchant_id) { merchant_id }
+    let(:result) { Struct(purchase_units: [Struct(payee: Struct(merchant_id: payee_merchant_id), payments: payments)]) }
     let(:payments) { Struct(captures: [Struct(id: SecureRandom.hex(4))]) }
+
+    before { paypal_payment_method.update!(preferred_merchant_id: merchant_id) }
 
     it "sends a purchase request to paypal" do
       paypal_order_id = SecureRandom.hex(8)
@@ -46,17 +50,63 @@ RSpec.describe SolidusPaypalCommercePlatform::PaymentMethod, type: :model do
       expect_request(:OrdersCaptureRequest).to receive(:new).with(paypal_order_id).and_call_original
       paypal_payment_method.purchase(1000, source, {})
     end
+
+    context "when the approved order pays a different merchant" do
+      let(:payee_merchant_id) { "a-different-merchant" }
+
+      it "refuses the payment without capturing" do
+        source = paypal_payment_method.payment_source_class.create(paypal_order_id: SecureRandom.hex(8))
+        expect_request(:OrdersCaptureRequest).not_to receive(:new)
+        expect(paypal_payment_method.purchase(1000, source, {}).success?).to be(false)
+      end
+    end
+
+    context "when no merchant is configured" do
+      before { paypal_payment_method.update!(preferred_merchant_id: nil) }
+
+      it "does not verify the payee and captures as before" do
+        paypal_order_id = SecureRandom.hex(8)
+        source = paypal_payment_method.payment_source_class.create(paypal_order_id: paypal_order_id)
+        expect_request(:OrdersCaptureRequest).to receive(:new).with(paypal_order_id).and_call_original
+        expect(paypal_payment_method.purchase(1000, source, {}).success?).to be(true)
+      end
+    end
   end
 
   describe "#authorize" do
-    let(:result) { Struct(purchase_units: [Struct(payments: payments)]) }
+    let(:merchant_id) { SecureRandom.hex(6) }
+    let(:payee_merchant_id) { merchant_id }
+    let(:result) { Struct(purchase_units: [Struct(payee: Struct(merchant_id: payee_merchant_id), payments: payments)]) }
     let(:payments) { Struct(authorizations: [Struct(id: SecureRandom.hex(4))]) }
+
+    before { paypal_payment_method.update!(preferred_merchant_id: merchant_id) }
 
     it "sends an authorize request to paypal" do
       paypal_order_id = SecureRandom.hex(8)
       source = paypal_payment_method.payment_source_class.create(paypal_order_id: paypal_order_id)
       expect_request(:OrdersAuthorizeRequest).to receive(:new).with(paypal_order_id)
       paypal_payment_method.authorize(1000, source, {})
+    end
+
+    context "when the approved order pays a different merchant" do
+      let(:payee_merchant_id) { "a-different-merchant" }
+
+      it "refuses the payment without authorizing" do
+        source = paypal_payment_method.payment_source_class.create(paypal_order_id: SecureRandom.hex(8))
+        expect_request(:OrdersAuthorizeRequest).not_to receive(:new)
+        expect(paypal_payment_method.authorize(1000, source, {}).success?).to be(false)
+      end
+    end
+
+    context "when no merchant is configured" do
+      before { paypal_payment_method.update!(preferred_merchant_id: nil) }
+
+      it "does not verify the payee and authorizes as before" do
+        paypal_order_id = SecureRandom.hex(8)
+        source = paypal_payment_method.payment_source_class.create(paypal_order_id: paypal_order_id)
+        expect_request(:OrdersAuthorizeRequest).to receive(:new).with(paypal_order_id).and_call_original
+        expect(paypal_payment_method.authorize(1000, source, {}).success?).to be(true)
+      end
     end
   end
 

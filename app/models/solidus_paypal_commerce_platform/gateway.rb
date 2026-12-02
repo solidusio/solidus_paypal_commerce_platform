@@ -16,6 +16,9 @@ module SolidusPaypalCommercePlatform
     end
 
     def purchase(money, source, options)
+      refusal = refuse_wrong_payee(source)
+      return refusal if refusal
+
       request = OrdersCaptureRequest.new(source.paypal_order_id)
       request.request_body(amount: { currency_code: options[:currency], value: Money.new(money).dollars })
 
@@ -28,6 +31,9 @@ module SolidusPaypalCommercePlatform
     end
 
     def authorize(_money, source, _options)
+      refusal = refuse_wrong_payee(source)
+      return refusal if refusal
+
       request = OrdersAuthorizeRequest.new(source.paypal_order_id)
 
       response = @client.execute_with_response(request)
@@ -83,6 +89,28 @@ module SolidusPaypalCommercePlatform
     end
 
     private
+
+    # Refuse to capture or authorize a PayPal order unless it pays the store's
+    # own merchant. A buyer can create an order against the store's public
+    # client ID while naming a different payee, so the approved order's payee
+    # must match the configured merchant before any money moves.
+    def refuse_wrong_payee(source)
+      expected_merchant_id = @options[:merchant_id].to_s.strip
+      # Only stores that record their PayPal merchant ID can be protected. When
+      # it is set, every purchase unit must pay that merchant; a missing,
+      # mismatched, or unreadable order is refused.
+      return if expected_merchant_id.empty?
+
+      response = @client.execute(OrdersGetRequest.new(source.paypal_order_id))
+      purchase_units = response.result.purchase_units if response.respond_to?(:result)
+      return if purchase_units.present? &&
+        purchase_units.all? { |unit| unit.payee&.merchant_id == expected_merchant_id }
+
+      ActiveMerchant::Billing::Response.new(
+        false,
+        I18n.t("solidus_paypal_commerce_platform.responses.wrong_payee")
+      )
+    end
 
     def capture_with_response(request, success_message: nil, failure_message: nil)
       response = @client.execute(request)

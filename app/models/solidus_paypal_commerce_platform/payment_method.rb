@@ -5,6 +5,7 @@ module SolidusPaypalCommercePlatform
     include SolidusPaypalCommercePlatform::ButtonOptionsHelper
     preference :client_id, :string
     preference :client_secret, :string
+    preference :merchant_id, :string
     preference :paypal_button_color, :paypal_select, default: "gold"
     preference :paypal_button_size, :paypal_select, default: "responsive"
     preference :paypal_button_shape, :paypal_select, default: "rect"
