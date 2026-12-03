@@ -3,6 +3,7 @@ en:
     hints:
       solidus_paypal_commerce_platform/payment_method:
         available_to_users: You must verify that your email is confirmed with PayPal before users will be able to check out with this payment method.
+        merchant_id: Your PayPal Merchant ID (Account ID), found in your PayPal account settings. Set this so the gateway can confirm that payments are made to your account.
     payment_source: source
   activerecord:
     attributes:
@@ -28,8 +29,13 @@ en:
         invalid_paypal_order_id: "Invalid order confirmation data passed in"
         order_complete: "Order is already in complete state"
     responses:
+      insufficient_approval: "The amount approved with PayPal doesn't cover this payment - please pay with PayPal again."
+      unsettled_payment: "PayPal didn't confirm this payment - please try again using a different payment method."
+      wrong_payee: "This payment couldn't be verified - please try again using a different payment method."
       pay_pal_checkout_sdk/orders/orders_capture_request:
         success: "Payment captured"
+        failure: "Your payment was declined - please try again using a different payment method."
+      pay_pal_checkout_sdk/orders/orders_get_request:
         failure: "Your payment was declined - please try again using a different payment method."
       pay_pal_checkout_sdk/orders/orders_authorize_request:
         success: "Payment authorized"

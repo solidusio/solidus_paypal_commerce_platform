@@ -179,6 +179,14 @@ The easiest way to change the `Payment Method`'s preferences is through admin: `
 
 See more about preferences [here](https://guides.solidus.io/developers/preferences/add-model-preferences.html#access-your-preferences)/
 
+### Verifying the payment recipient
+
+Set the payment method's **Merchant ID** preference to your PayPal Merchant ID (also shown as
+Account ID in your PayPal account settings). When it is set, the gateway confirms that each
+approved PayPal order pays your own account before capturing or authorizing it, and refuses
+payments that would be paid to a different account. The check is only active once the Merchant ID
+is configured; leaving it blank keeps the previous behaviour.
+
 ## Development
 
 ### Testing the extension

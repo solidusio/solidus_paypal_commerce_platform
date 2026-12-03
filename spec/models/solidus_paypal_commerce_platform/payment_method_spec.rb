@@ -36,27 +36,189 @@ RSpec.describe SolidusPaypalCommercePlatform::PaymentMethod, type: :model do
     end
   end
 
+  shared_examples "refusing insufficient PayPal approvals" do |request|
+    let(:source) { paypal_payment_method.payment_source_class.create(paypal_order_id: SecureRandom.hex(8)) }
+    let(:request_class) { SolidusPaypalCommercePlatform::Gateway.const_get(request) }
+
+    def refuse_to(action, money: 1000)
+      response = paypal_payment_method.public_send(action, money, source, currency: "USD")
+
+      expect(response).not_to be_success
+      expect(request_class).not_to have_received(:new)
+      response.message
+    end
+
+    before { allow(request_class).to receive(:new).and_call_original }
+
+    it "refuses when PayPal approved less than the amount" do
+      expect(refuse_to(action, money: 1001))
+        .to eq(I18n.t("solidus_paypal_commerce_platform.responses.insufficient_approval"))
+    end
+
+    context "when PayPal approved another currency" do
+      let(:approved_currency) { "MXN" }
+
+      it "refuses" do
+        expect(refuse_to(action))
+          .to eq(I18n.t("solidus_paypal_commerce_platform.responses.insufficient_approval"))
+      end
+    end
+
+    context "when the PayPal order can't be fetched" do
+      let(:response) { SolidusPaypalCommercePlatform::Client::Response.new(status_code: 422, error: Struct(name: "RESOURCE_NOT_FOUND")) }
+
+      it "refuses" do
+        expect(refuse_to(action)).to start_with("Your payment was declined")
+      end
+    end
+  end
+
+  shared_examples "refusing unconfirmed PayPal settlements" do
+    let(:unsettled) { I18n.t("solidus_paypal_commerce_platform.responses.unsettled_payment") }
+
+    context "when PayPal reports the settlement is not complete" do
+      let(:settlement_status) { "PENDING" }
+
+      it "refuses and does not record the settlement" do
+        response = paypal_payment_method.public_send(action, 1000, source, currency: "USD")
+        expect(response).not_to be_success
+        expect(response.message).to eq(unsettled)
+        expect(source).to have_attributes(capture_id: nil, authorization_id: nil)
+      end
+    end
+
+    context "when PayPal settled less than the payment" do
+      let(:settled_value) { "5.00" }
+
+      it "refuses" do
+        response = paypal_payment_method.public_send(action, 1000, source, currency: "USD")
+        expect(response).not_to be_success
+        expect(response.message).to eq(unsettled)
+      end
+    end
+
+    context "when PayPal settled in another currency" do
+      let(:settled_currency) { "MXN" }
+
+      it "refuses" do
+        response = paypal_payment_method.public_send(action, 1000, source, currency: "USD")
+        expect(response).not_to be_success
+        expect(response.message).to eq(unsettled)
+      end
+    end
+  end
+
   describe "#purchase" do
-    let(:result) { Struct(purchase_units: [Struct(payments: payments)]) }
-    let(:payments) { Struct(captures: [Struct(id: SecureRandom.hex(4))]) }
+    let(:merchant_id) { SecureRandom.hex(6) }
+    let(:payee_merchant_id) { merchant_id }
+    let(:result) { Struct(purchase_units: [Struct(payee: Struct(merchant_id: payee_merchant_id), payments: payments, amount: approved_amount)]) }
+    let(:payments) { Struct(captures: [Struct(id: SecureRandom.hex(4), status: settlement_status, amount: settled_amount)]) }
+    let(:approved_amount) { Struct(value: "10.00", currency_code: approved_currency) }
+    let(:approved_currency) { "USD" }
+    let(:settlement_status) { "COMPLETED" }
+    let(:settled_amount) { Struct(value: settled_value, currency_code: settled_currency) }
+    let(:settled_value) { "10.00" }
+    let(:settled_currency) { "USD" }
+    let(:source) { paypal_payment_method.payment_source_class.create(paypal_order_id: SecureRandom.hex(8)) }
+    let(:action) { :purchase }
+
+    before { paypal_payment_method.update!(preferred_merchant_id: merchant_id) }
 
     it "sends a purchase request to paypal" do
       paypal_order_id = SecureRandom.hex(8)
       source = paypal_payment_method.payment_source_class.create(paypal_order_id: paypal_order_id)
       expect_request(:OrdersCaptureRequest).to receive(:new).with(paypal_order_id).and_call_original
-      paypal_payment_method.purchase(1000, source, {})
+      paypal_payment_method.purchase(1000, source, currency: "USD")
+    end
+
+    it "records the capture when PayPal confirms it" do
+      expect(paypal_payment_method.purchase(1000, source, currency: "USD")).to be_success
+      expect(source.capture_id).to be_present
+    end
+
+    it "allows approvals for more than the amount" do
+      expect(paypal_payment_method.purchase(900, source, currency: "USD")).to be_success
+    end
+
+    it_behaves_like "refusing insufficient PayPal approvals", :OrdersCaptureRequest
+    it_behaves_like "refusing unconfirmed PayPal settlements"
+
+    context "when the approved order pays a different merchant" do
+      let(:payee_merchant_id) { "a-different-merchant" }
+
+      it "refuses the payment without capturing" do
+        source = paypal_payment_method.payment_source_class.create(paypal_order_id: SecureRandom.hex(8))
+        expect_request(:OrdersCaptureRequest).not_to receive(:new)
+        expect(paypal_payment_method.purchase(1000, source, currency: "USD").success?).to be(false)
+      end
+    end
+
+    context "when no merchant is configured" do
+      before { paypal_payment_method.update!(preferred_merchant_id: nil) }
+
+      it "does not verify the payee and captures as before" do
+        paypal_order_id = SecureRandom.hex(8)
+        source = paypal_payment_method.payment_source_class.create(paypal_order_id: paypal_order_id)
+        expect_request(:OrdersCaptureRequest).to receive(:new).with(paypal_order_id).and_call_original
+        expect(paypal_payment_method.purchase(1000, source, currency: "USD").success?).to be(true)
+      end
     end
   end
 
   describe "#authorize" do
-    let(:result) { Struct(purchase_units: [Struct(payments: payments)]) }
-    let(:payments) { Struct(authorizations: [Struct(id: SecureRandom.hex(4))]) }
+    let(:merchant_id) { SecureRandom.hex(6) }
+    let(:payee_merchant_id) { merchant_id }
+    let(:result) { Struct(purchase_units: [Struct(payee: Struct(merchant_id: payee_merchant_id), payments: payments, amount: approved_amount)]) }
+    let(:payments) { Struct(authorizations: [Struct(id: SecureRandom.hex(4), status: settlement_status, amount: settled_amount)]) }
+    let(:approved_amount) { Struct(value: "10.00", currency_code: approved_currency) }
+    let(:approved_currency) { "USD" }
+    let(:settlement_status) { "CREATED" }
+    let(:settled_amount) { Struct(value: settled_value, currency_code: settled_currency) }
+    let(:settled_value) { "10.00" }
+    let(:settled_currency) { "USD" }
+    let(:source) { paypal_payment_method.payment_source_class.create(paypal_order_id: SecureRandom.hex(8)) }
+    let(:action) { :authorize }
+
+    before { paypal_payment_method.update!(preferred_merchant_id: merchant_id) }
 
     it "sends an authorize request to paypal" do
       paypal_order_id = SecureRandom.hex(8)
       source = paypal_payment_method.payment_source_class.create(paypal_order_id: paypal_order_id)
       expect_request(:OrdersAuthorizeRequest).to receive(:new).with(paypal_order_id)
-      paypal_payment_method.authorize(1000, source, {})
+      paypal_payment_method.authorize(1000, source, currency: "USD")
+    end
+
+    it "records the authorization when PayPal confirms it" do
+      expect(paypal_payment_method.authorize(1000, source, currency: "USD")).to be_success
+      expect(source.authorization_id).to be_present
+    end
+
+    it "allows approvals for more than the amount" do
+      expect(paypal_payment_method.authorize(900, source, currency: "USD")).to be_success
+    end
+
+    it_behaves_like "refusing insufficient PayPal approvals", :OrdersAuthorizeRequest
+    it_behaves_like "refusing unconfirmed PayPal settlements"
+
+    context "when the approved order pays a different merchant" do
+      let(:payee_merchant_id) { "a-different-merchant" }
+
+      it "refuses the payment without authorizing" do
+        source = paypal_payment_method.payment_source_class.create(paypal_order_id: SecureRandom.hex(8))
+        expect_request(:OrdersAuthorizeRequest).not_to receive(:new)
+        expect(paypal_payment_method.authorize(1000, source, currency: "USD").success?).to be(false)
+      end
+    end
+
+    context "when no merchant is configured" do
+      before { paypal_payment_method.update!(preferred_merchant_id: nil) }
+
+      it "does not verify the payee and authorizes as before" do
+        paypal_order_id = SecureRandom.hex(8)
+        source = paypal_payment_method.payment_source_class.create(paypal_order_id: paypal_order_id)
+        expect_request(:OrdersAuthorizeRequest).to receive(:new).with(paypal_order_id).and_call_original
+        expect(paypal_payment_method.authorize(1000, source, currency: "USD").success?).to be(true)
+      end
     end
   end
 
